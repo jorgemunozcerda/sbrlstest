@@ -44,23 +44,12 @@ public class RLSConnectionManager {
             connection.setAutoCommit(false);
             
             try {
-                // Set the RLS context variable on THIS connection using raw Statement
+                // Set the RLS context variable on THIS connection
                 try (Statement stmt = connection.createStatement()) {
                     stmt.execute("SET LOCAL app.current_user_id = '" + userId + "'");
-                    System.out.println("RLS context set for user: " + userId);
-                }
-                
-                // Verify it's set (for debugging)
-                try (Statement stmt = connection.createStatement()) {
-                    var rs = stmt.executeQuery("SELECT current_setting('app.current_user_id', true)");
-                    if (rs.next()) {
-                        String value = rs.getString(1);
-                        System.out.println("Verified context value: " + value);
-                    }
                 }
                 
                 // Create a JdbcTemplate bound to THIS specific connection
-                // Use SingleConnectionDataSource to ensure the template uses this exact connection
                 SingleConnectionDataSource singleConnectionDataSource = 
                     new SingleConnectionDataSource(connection, true);
                 JdbcTemplate scopedTemplate = new JdbcTemplate(singleConnectionDataSource);
@@ -81,8 +70,8 @@ public class RLSConnectionManager {
                 // CRITICAL: Reset the context variable before returning connection to pool
                 try (Statement stmt = connection.createStatement()) {
                     stmt.execute("RESET app.current_user_id");
-                    System.out.println("RLS context reset");
                 } catch (Exception e) {
+                    // Log but don't throw - connection will still be returned to pool
                     System.err.println("Warning: Failed to reset RLS context: " + e.getMessage());
                 }
             }
@@ -102,13 +91,5 @@ public class RLSConnectionManager {
         }
     }
 
-    /**
-     * Alternative approach: Execute raw SQL with RLS context.
-     * Useful when you need full control over the SQL.
-     */
-    public <T> T executeRawSqlWithRLS(Long userId, String sql, Function<JdbcTemplate, T> resultExtractor) {
-        return executeWithRLSContext(userId, template -> {
-            return resultExtractor.apply(template);
-        });
-    }
+
 }

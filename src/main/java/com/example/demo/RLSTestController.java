@@ -1,5 +1,6 @@
 package com.example.demo;
 
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.*;
 
@@ -12,22 +13,22 @@ import java.util.Map;
 public class RLSTestController {
 
     private final RLSConnectionManager rlsManager;
-    private final DocumentRepository documentRepository;
     private final JdbcTemplate jdbcTemplate;
 
     public RLSTestController(RLSConnectionManager rlsManager, 
-                            DocumentRepository documentRepository,
                             JdbcTemplate jdbcTemplate) {
         this.rlsManager = rlsManager;
-        this.documentRepository = documentRepository;
         this.jdbcTemplate = jdbcTemplate;
     }
 
     /**
-     * Test 1: Execute raw SQL with RLS context
+     * Test 1: Get documents using JWT user ID from filter
      */
-    @GetMapping("/documents/user/{userId}")
-    public List<Map<String, Object>> getDocumentsWithRawSQL(@PathVariable Long userId) {
+    @GetMapping("/documents")
+    public List<Map<String, Object>> getDocuments(HttpServletRequest request) {
+        // Get user ID from JWT (set by JwtFilter)
+        Long userId = (Long) request.getAttribute("userId");
+        
         return rlsManager.executeWithRLSContext(userId, scopedTemplate -> {
             // This query will only return documents the user has access to (via RLS policy)
             String sql = "SELECT id, title, content, user_id FROM documents";
@@ -38,8 +39,10 @@ public class RLSTestController {
     /**
      * Test 2: Verify context variable is set correctly
      */
-    @GetMapping("/context/verify/{userId}")
-    public Map<String, Object> verifyContextVariable(@PathVariable Long userId) {
+    @GetMapping("/context/verify")
+    public Map<String, Object> verifyContextVariable(HttpServletRequest request) {
+        Long userId = (Long) request.getAttribute("userId");
+        
         return rlsManager.executeWithRLSContext(userId, scopedTemplate -> {
             // Query the context variable to verify it's set
             String currentUserId = scopedTemplate.queryForObject(
@@ -48,7 +51,7 @@ public class RLSTestController {
             );
             
             Map<String, Object> result = new HashMap<>();
-            result.put("requestedUserId", userId);
+            result.put("jwtUserId", userId);
             result.put("contextUserId", currentUserId);
             result.put("match", userId.toString().equals(currentUserId));
             
@@ -60,7 +63,8 @@ public class RLSTestController {
      * Test 3: Verify context is reset after request (simulate concurrent requests)
      */
     @GetMapping("/context/isolation-test")
-    public Map<String, Object> testContextIsolation() throws InterruptedException {
+    public Map<String, Object> testContextIsolation(HttpServletRequest request) throws InterruptedException {
+        Long currentUserId = (Long) request.getAttribute("userId");
         Map<String, Object> result = new HashMap<>();
         
         // Set context for user 1
@@ -123,9 +127,12 @@ public class RLSTestController {
      * Test 4: Insert with RLS context (useful for audit trails)
      */
     @PostMapping("/documents")
-    public Map<String, Object> createDocument(@RequestParam Long userId, 
+    public Map<String, Object> createDocument(HttpServletRequest request,
                                               @RequestParam String title,
                                               @RequestParam String content) {
+        // Get user ID from JWT
+        Long userId = (Long) request.getAttribute("userId");
+        
         return rlsManager.executeWithRLSContext(userId, scopedTemplate -> {
             // Insert with the user context set
             scopedTemplate.update(
@@ -146,7 +153,8 @@ public class RLSTestController {
      * Setup endpoint - creates the table and test data
      */
     @PostMapping("/setup")
-    public String setupDatabase() {
+    public String setupDatabase(HttpServletRequest request) {
+        Long currentUserId = (Long) request.getAttribute("userId");
         // Drop existing table
         jdbcTemplate.execute("DROP TABLE IF EXISTS documents CASCADE");
         
