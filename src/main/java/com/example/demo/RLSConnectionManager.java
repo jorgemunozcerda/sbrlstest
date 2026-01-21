@@ -1,11 +1,13 @@
 package com.example.demo;
 
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.stereotype.Component;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.function.Function;
 
 /**
@@ -18,11 +20,9 @@ import java.util.function.Function;
 public class RLSConnectionManager {
     
     private final DataSource dataSource;
-    private final JdbcTemplate jdbcTemplate;
 
-    public RLSConnectionManager(DataSource dataSource, JdbcTemplate jdbcTemplate) {
+    public RLSConnectionManager(DataSource dataSource) {
         this.dataSource = dataSource;
-        this.jdbcTemplate = jdbcTemplate;
     }
 
     /**
@@ -43,18 +43,27 @@ public class RLSConnectionManager {
             // CRITICAL: Set connection to manual commit to ensure atomicity
             connection.setAutoCommit(false);
             
-            // Create a JdbcTemplate bound to THIS specific connection
-            Connection finalConnection = connection;
-            JdbcTemplate scopedTemplate = new JdbcTemplate(dataSource) {
-                // @Override
-                public Connection getConnection() {
-                    return finalConnection;
-                }
-            };
-            
             try {
-                // Set the RLS context variable on THIS connection
-                scopedTemplate.execute("SET LOCAL app.current_user_id = " + userId);
+                // Set the RLS context variable on THIS connection using raw Statement
+                try (Statement stmt = connection.createStatement()) {
+                    stmt.execute("SET LOCAL app.current_user_id = '" + userId + "'");
+                    System.out.println("RLS context set for user: " + userId);
+                }
+                
+                // Verify it's set (for debugging)
+                try (Statement stmt = connection.createStatement()) {
+                    var rs = stmt.executeQuery("SELECT current_setting('app.current_user_id', true)");
+                    if (rs.next()) {
+                        String value = rs.getString(1);
+                        System.out.println("Verified context value: " + value);
+                    }
+                }
+                
+                // Create a JdbcTemplate bound to THIS specific connection
+                // Use SingleConnectionDataSource to ensure the template uses this exact connection
+                SingleConnectionDataSource singleConnectionDataSource = 
+                    new SingleConnectionDataSource(connection, true);
+                JdbcTemplate scopedTemplate = new JdbcTemplate(singleConnectionDataSource);
                 
                 // Execute the operation with the scoped template
                 T result = operation.apply(scopedTemplate);
@@ -70,11 +79,10 @@ public class RLSConnectionManager {
                 throw new RuntimeException("Error executing RLS operation", e);
             } finally {
                 // CRITICAL: Reset the context variable before returning connection to pool
-                // Using RESET is safer than SET because it works even if SET LOCAL wasn't used
-                try {
-                    scopedTemplate.execute("RESET app.current_user_id");
+                try (Statement stmt = connection.createStatement()) {
+                    stmt.execute("RESET app.current_user_id");
+                    System.out.println("RLS context reset");
                 } catch (Exception e) {
-                    // Log but don't throw - we still want to close the connection
                     System.err.println("Warning: Failed to reset RLS context: " + e.getMessage());
                 }
             }
