@@ -29,10 +29,10 @@ public class RLSTestController {
         // Get user ID from JWT (set by JwtFilter)
         Long userId = (Long) request.getAttribute("userId");
         
-        return rlsManager.executeWithRLSContext(userId, scopedTemplate -> {
+        return rlsManager.executeWithRLSContext(userId, () -> {
             // This query will only return documents the user has access to (via RLS policy)
             String sql = "SELECT id, title, content, user_id FROM documents";
-            return scopedTemplate.queryForList(sql);
+            return jdbcTemplate.queryForList(sql);
         });
     }
 
@@ -43,9 +43,9 @@ public class RLSTestController {
     public Map<String, Object> verifyContextVariable(HttpServletRequest request) {
         Long userId = (Long) request.getAttribute("userId");
         
-        return rlsManager.executeWithRLSContext(userId, scopedTemplate -> {
+        return rlsManager.executeWithRLSContext(userId, () -> {
             // Query the context variable to verify it's set
-            String currentUserId = scopedTemplate.queryForObject(
+            String currentUserId = jdbcTemplate.queryForObject(
                 "SELECT current_setting('app.current_user_id', true)", 
                 String.class
             );
@@ -68,8 +68,8 @@ public class RLSTestController {
         Map<String, Object> result = new HashMap<>();
         
         // Set context for user 1
-        rlsManager.executeWithRLSContext(1L, scopedTemplate -> {
-            String ctx = scopedTemplate.queryForObject(
+        rlsManager.executeWithRLSContext(1L, () -> {
+            String ctx = jdbcTemplate.queryForObject(
                 "SELECT current_setting('app.current_user_id', true)", 
                 String.class
             );
@@ -94,8 +94,8 @@ public class RLSTestController {
         result.put("afterUser1", leakedContext);
         
         // Set context for user 2
-        rlsManager.executeWithRLSContext(2L, scopedTemplate -> {
-            String ctx = scopedTemplate.queryForObject(
+        rlsManager.executeWithRLSContext(2L, () -> {
+            String ctx = jdbcTemplate.queryForObject(
                 "SELECT current_setting('app.current_user_id', true)", 
                 String.class
             );
@@ -133,9 +133,9 @@ public class RLSTestController {
         // Get user ID from JWT
         Long userId = (Long) request.getAttribute("userId");
         
-        return rlsManager.executeWithRLSContext(userId, scopedTemplate -> {
+        return rlsManager.executeWithRLSContext(userId, () -> {
             // Insert with the user context set
-            scopedTemplate.update(
+            jdbcTemplate.update(
                 "INSERT INTO documents (title, content, user_id) VALUES (?, ?, ?)",
                 title, content, userId
             );
@@ -188,20 +188,20 @@ public class RLSTestController {
         
         // Insert test data WITH RLS context set
         // Now that FORCE RLS is enabled, even our inserts must respect the policy
-        rlsManager.executeWithRLSContext(1L, scopedTemplate -> {
-            scopedTemplate.update(
+        rlsManager.executeWithRLSContext(1L, () -> {
+            jdbcTemplate.update(
                 "INSERT INTO documents (title, content, user_id) VALUES (?, ?, ?)",
                 "User 1 Document", "Private content for user 1", 1L
             );
-            scopedTemplate.update(
+            jdbcTemplate.update(
                 "INSERT INTO documents (title, content, user_id) VALUES (?, ?, ?)",
                 "Another User 1 Doc", "More private content for user 1", 1L
             );
             return null;
         });
         
-        rlsManager.executeWithRLSContext(2L, scopedTemplate -> {
-            scopedTemplate.update(
+        rlsManager.executeWithRLSContext(2L, () -> {
+            jdbcTemplate.update(
                 "INSERT INTO documents (title, content, user_id) VALUES (?, ?, ?)",
                 "User 2 Document", "Private content for user 2", 2L
             );

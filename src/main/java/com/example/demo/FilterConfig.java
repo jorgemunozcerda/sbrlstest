@@ -22,6 +22,7 @@ public class FilterConfig {
         registrationBean.addUrlPatterns("/api/rls-test/setup");
         registrationBean.addUrlPatterns("/api/rls-test/documents/*");
         registrationBean.addUrlPatterns("/api/rls-test/context/*");
+        registrationBean.addUrlPatterns("/api/documents/*");
         
         registrationBean.setOrder(1);
         

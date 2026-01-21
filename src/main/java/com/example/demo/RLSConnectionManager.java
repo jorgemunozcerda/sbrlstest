@@ -1,95 +1,61 @@
 package com.example.demo;
 
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.DefaultTransactionDefinition;
 
-import javax.sql.DataSource;
-import java.sql.Connection;
-import java.sql.SQLException;
-import java.sql.Statement;
-import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Manages PostgreSQL RLS context variables with proper connection scoping.
  * 
- * CRITICAL: This ensures context variables are set and reset on the SAME connection
- * to prevent leaking between concurrent requests when connections are pooled.
+ * Uses programmatic transaction management for better performance.
  */
 @Component
 public class RLSConnectionManager {
     
-    private final DataSource dataSource;
+    private final JdbcTemplate jdbcTemplate;
+    private final PlatformTransactionManager transactionManager;
 
-    public RLSConnectionManager(DataSource dataSource) {
-        this.dataSource = dataSource;
+    public RLSConnectionManager(JdbcTemplate jdbcTemplate, PlatformTransactionManager transactionManager) {
+        this.jdbcTemplate = jdbcTemplate;
+        this.transactionManager = transactionManager;
     }
 
     /**
-     * Executes an operation with RLS context variables set on a dedicated connection.
-     * The connection is obtained, configured, used, reset, and returned to pool - all atomically.
+     * Executes an operation with RLS context variables set.
+     * Uses programmatic transactions for better performance.
      * 
      * @param userId The user ID to set in the context
-     * @param operation The operation to execute (receives JdbcTemplate bound to the connection)
+     * @param operation The operation to execute
      * @param <T> Return type
      * @return Result of the operation
      */
-    public <T> T executeWithRLSContext(Long userId, Function<JdbcTemplate, T> operation) {
-        Connection connection = null;
+    public <T> T executeWithRLSContext(Long userId, Supplier<T> operation) {
+        // Start transaction
+        DefaultTransactionDefinition def = new DefaultTransactionDefinition();
+        def.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRED);
+        TransactionStatus status = transactionManager.getTransaction(def);
+        
         try {
-            // Get a connection from the pool
-            connection = dataSource.getConnection();
+            // Set the RLS context variable (uses transaction connection)
+            jdbcTemplate.execute("SET LOCAL app.current_user_id = '" + userId + "'");
             
-            // CRITICAL: Set connection to manual commit to ensure atomicity
-            connection.setAutoCommit(false);
+            // Execute the operation
+            T result = operation.get();
             
-            try {
-                // Set the RLS context variable on THIS connection
-                try (Statement stmt = connection.createStatement()) {
-                    stmt.execute("SET LOCAL app.current_user_id = '" + userId + "'");
-                }
-                
-                // Create a JdbcTemplate bound to THIS specific connection
-                SingleConnectionDataSource singleConnectionDataSource = 
-                    new SingleConnectionDataSource(connection, true);
-                JdbcTemplate scopedTemplate = new JdbcTemplate(singleConnectionDataSource);
-                
-                // Execute the operation with the scoped template
-                T result = operation.apply(scopedTemplate);
-                
-                // Commit the transaction
-                connection.commit();
-                
-                return result;
-                
-            } catch (Exception e) {
-                // Rollback on error
-                connection.rollback();
-                throw new RuntimeException("Error executing RLS operation", e);
-            } finally {
-                // CRITICAL: Reset the context variable before returning connection to pool
-                try (Statement stmt = connection.createStatement()) {
-                    stmt.execute("RESET app.current_user_id");
-                } catch (Exception e) {
-                    // Log but don't throw - connection will still be returned to pool
-                    System.err.println("Warning: Failed to reset RLS context: " + e.getMessage());
-                }
-            }
+            // Commit transaction (SET LOCAL auto-reverts after commit)
+            transactionManager.commit(status);
             
-        } catch (SQLException e) {
-            throw new RuntimeException("Failed to obtain database connection", e);
-        } finally {
-            // Return connection to pool
-            if (connection != null) {
-                try {
-                    connection.setAutoCommit(true); // Restore default behavior
-                    connection.close(); // Returns to pool
-                } catch (SQLException e) {
-                    System.err.println("Error closing connection: " + e.getMessage());
-                }
-            }
+            return result;
+            
+        } catch (Exception e) {
+            // Rollback on error
+            transactionManager.rollback(status);
+            throw new RuntimeException("Error executing RLS operation", e);
         }
     }
-
-
 }
